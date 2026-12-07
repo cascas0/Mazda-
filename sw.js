@@ -1,5 +1,5 @@
 // Legt die App-Dateien im Speicher des Handys ab, damit die Seite auch ohne Netz startet.
-var CACHE = 'mazda-verbrauch-v1';
+var CACHE = 'mazda-verbrauch-v2';
 var FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));

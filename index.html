@@ -119,6 +119,8 @@
     <div class="row"><span class="big" id="inst">--</span><span class="unit" id="instUnit">l/100km</span></div>
   </section>
 
+  <div class="notice" id="reserve" hidden><b>Reserve:</b> weniger als 6 Liter im Tank. Bald tanken.</div>
+
   <section class="grid">
     <div class="cell wide">
       <div class="rpm-row"><div><div class="label">Drehzahl</div><div class="num"><span id="rpm">--</span><small>U/min</small></div></div></div>
@@ -127,7 +129,7 @@
     </div>
     <div class="cell"><div class="label">Geschwindigkeit</div><div class="num"><span id="speed">0</span><small>km/h</small></div></div>
     <div class="cell"><div class="label">ø Verbrauch</div><div class="num"><span id="avg">--</span><small>l/100km</small></div></div>
-    <div class="cell">
+    <div class="cell" id="tankCell">
       <div class="label">Tankinhalt</div><div class="num"><span id="tank">--</span><small>l</small></div>
       <div class="bar"><i id="tankBar"></i></div>
     </div>
@@ -151,6 +153,20 @@
   </div>
 
   <section class="panel">
+    <div class="label">Tanken</div>
+    <div class="buttons" style="margin:8px 0">
+      <button class="primary" id="btnFull" type="button">Voll getankt</button>
+    </div>
+    <div class="fields">
+      <label for="inRefill">Nachgetankt (Liter)
+        <input id="inRefill" type="number" inputmode="decimal" step="0.1" placeholder="z. B. 20">
+      </label>
+      <label>&nbsp;<button id="btnRefill" type="button">Dazurechnen</button></label>
+    </div>
+    <p class="hint" id="tankMsg">Der Tankinhalt wird gespeichert und beim Fahren heruntergerechnet, auch nach dem Schließen der App.</p>
+  </section>
+
+  <section class="panel">
     <div class="label">Einstellungen</div>
     <div class="fields">
       <label for="inTankMax">Tank voll (Anzeige, Liter)
@@ -168,7 +184,31 @@
       <label>&nbsp;<button id="btnTankNow" type="button">Übernehmen</button></label>
     </div>
     <p class="hint">Nur nötig, wenn der Tanksensor nicht lesbar ist. Das Programm rechnet dann ab diesem Wert herunter.</p>
+    <div class="fields">
+      <label for="inPrice">Literpreis (€)
+        <input id="inPrice" type="number" inputmode="decimal" step="0.01" value="1.80">
+      </label>
+      <label for="inPause">Pause = neue Fahrt (Min.)
+        <input id="inPause" type="number" inputmode="numeric" step="5" value="30">
+      </label>
+    </div>
+    <label class="chk" for="inAuto" style="margin-top:8px"><input type="checkbox" id="inAuto" checked><span>Automatisch verbinden, wenn der Adapter steckt</span></label>
   </section>
+
+  <details id="histBox">
+    <summary>Fahrten und Monatsübersicht</summary>
+    <div class="hint" id="curTrip" style="margin:8px 0"></div>
+    <div style="overflow-x:auto"><table id="monthTbl" style="width:100%;border-collapse:collapse;font-size:14px"></table></div>
+    <div class="buttons" style="margin:10px 0">
+      <button id="btnEndTrip" type="button">Fahrt beenden</button>
+      <button id="btnCsvCopy" type="button">CSV kopieren</button>
+      <button id="btnCsvSave" type="button">CSV speichern</button>
+      <button id="btnHistDel" type="button">Verlauf löschen</button>
+    </div>
+    <div class="label">Letzte Fahrten</div>
+    <div id="tripList" class="hint"></div>
+    <p class="hint">Pausen unter der eingestellten Zeit zählen zur selben Fahrt (z. B. Toilettenstopp mit Motor aus).</p>
+  </details>
 
   <details>
     <summary>Anzeige: Werte ein- und ausblenden</summary>
@@ -204,7 +244,7 @@
   }
 
   // ---------------------------------------------------------------- Zustand
-  var st = { fuel_l: 0, km: 0, sec: 0, tankMax: 39, factor: 1, show: {} };
+  var st = { fuel_l: 0, km: 0, sec: 0, tankMax: 39, factor: 1, show: {}, tankL: null, price: 1.8, pauseMin: 30, auto: true, trips: [], cur: null };
   function loadState() {
     try {
       var s = JSON.parse(localStorage.getItem('mazda_state') || '{}');
@@ -214,6 +254,12 @@
       if (typeof s.factor === 'number') st.factor = s.factor;
       if (typeof s.sec === 'number') st.sec = s.sec;
       if (s.show && typeof s.show === 'object') st.show = s.show;
+      if (typeof s.tankL === 'number') st.tankL = s.tankL;
+      if (typeof s.price === 'number') st.price = s.price;
+      if (typeof s.pauseMin === 'number') st.pauseMin = s.pauseMin;
+      if (typeof s.auto === 'boolean') st.auto = s.auto;
+      if (Array.isArray(s.trips)) st.trips = s.trips;
+      if (s.cur && typeof s.cur === 'object') st.cur = s.cur;
     } catch (e) {}
   }
   function saveState() { try { localStorage.setItem('mazda_state', JSON.stringify(st)); } catch (e) {} }
@@ -358,10 +404,10 @@
     try { await this.dev.close(); } catch (e) {}
   };
 
-  async function connectCar(kind) {
+  async function connectCar(kind, known) {
     var port;
     if (kind === 'usb') {
-      var dev = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0403 }] });
+      var dev = known || await navigator.usb.requestDevice({ filters: [{ vendorId: 0x0403 }] });
       log('USB-Gerät: ' + (dev.productName || 'FTDI') + ' (VID ' + hex4(dev.vendorId) + ', PID ' + hex4(dev.productId) + ')');
       port = new FtdiPort(dev);
     } else {
@@ -450,7 +496,7 @@
   }
 
   // ---------------------------------------------------------------- Anzeige
-  var emaLph = null, emaSpd = null, fuelHist = [], manualL = null, manualAt = 0;
+  var emaLph = null, emaSpd = null, fuelHist = [];
   var lastExtra = {}, carSup = null;
   var OPT = [
     { k: 'rpm', id: 'rpm', label: 'Drehzahl', on: true },
@@ -507,11 +553,14 @@
 
     var tank = null;
     if (fuelHist.length) tank = median(fuelHist) / 100 * st.tankMax;
-    else if (manualL !== null) tank = Math.max(0, manualL - (st.fuel_l - manualAt));
+    else if (st.tankL !== null) tank = Math.max(0, st.tankL);
     $('tank').textContent = fmt(tank, 1);
     $('tankBar').style.width = tank === null ? '0' : Math.min(100, tank / st.tankMax * 100) + '%';
     var useAvg = avg || 6.5;
     $('range').textContent = tank === null ? '--' : Math.round(tank / useAvg * 100);
+    var low = tank !== null && tank < 6;
+    $('reserve').hidden = !low;
+    $('tankCell').style.outline = low ? '2px solid var(--bad)' : '';
     $('trip').textContent = st.km.toFixed(1);
     $('used').textContent = st.fuel_l.toFixed(2);
     $('coolant').textContent = fmt(lastExtra.coolant, 0);
@@ -523,13 +572,80 @@
     $('avgspd').textContent = sec > 30 ? fmt(st.km / (sec / 3600), 0) : '--';
   }
 
+
+  // ---------------------------------------------------------------- Fahrten
+  function isDemo() { return source && source.name === 'Demo'; }
+  function endTrip() {
+    var c = st.cur; st.cur = null;
+    if (c && (c.km > 0.05 || c.l > 0.01)) st.trips.push(c);
+    saveState();
+  }
+  function staleCheck(now) {
+    if (st.cur && now - st.cur.e > st.pauseMin * 60000) endTrip();
+  }
+  function tripAdd(now, dK, dL) {
+    if (isDemo()) return;
+    staleCheck(now);
+    if (!st.cur) st.cur = { s: now, e: now, km: 0, l: 0 };
+    st.cur.km += dK; st.cur.l += dL; st.cur.e = now;
+  }
+  function pad2(n) { return ('0' + n).slice(-2); }
+  function dstr(t) { var d = new Date(t); return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  var MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  function comma(v, d) { return v.toFixed(d).replace('.', ','); }
+  function allTrips() { return st.cur ? st.trips.concat([st.cur]) : st.trips.slice(); }
+  function td(tr, text, head, right) {
+    var c = document.createElement(head ? 'th' : 'td');
+    c.textContent = text; c.style.padding = '6px 8px'; c.style.borderBottom = '1px solid var(--line)';
+    c.style.textAlign = right ? 'right' : 'left'; c.style.fontWeight = head ? '600' : '400'; tr.appendChild(c);
+  }
+  function renderHist() {
+    staleCheck(Date.now());
+    var all = allTrips(), months = {}, keys = [];
+    all.forEach(function (t) {
+      var d = new Date(t.s), k = d.getFullYear() * 100 + d.getMonth();
+      if (!months[k]) { months[k] = { km: 0, l: 0, n: 0 }; keys.push(k); }
+      months[k].km += t.km; months[k].l += t.l; months[k].n++;
+    });
+    keys.sort(function (a, b) { return b - a; });
+    var tbl = $('monthTbl'); tbl.innerHTML = '';
+    var h = document.createElement('tr');
+    ['Monat', 'km', 'Liter', 'ø l/100', 'Kosten'].forEach(function (x, i) { td(h, x, true, i > 0); });
+    tbl.appendChild(h);
+    keys.forEach(function (k) {
+      var m = months[k], r = document.createElement('tr');
+      td(r, MONTHS[k % 100] + ' ' + Math.floor(k / 100));
+      td(r, comma(m.km, 0), false, true); td(r, comma(m.l, 1), false, true);
+      td(r, m.km > 0.5 ? comma(m.l / m.km * 100, 1) : '--', false, true);
+      td(r, comma(m.l * st.price, 2) + ' €', false, true);
+      tbl.appendChild(r);
+    });
+    if (!keys.length) { var e = document.createElement('tr'); td(e, 'Noch keine Fahrten gespeichert.'); tbl.appendChild(e); }
+    $('curTrip').textContent = st.cur
+      ? 'Laufende Fahrt seit ' + dstr(st.cur.s) + ': ' + comma(st.cur.km, 1) + ' km, ' + comma(st.cur.l, 2) + ' l' + (st.cur.km > 0.5 ? ', ø ' + comma(st.cur.l / st.cur.km * 100, 1) + ' l/100 km' : '')
+      : 'Keine laufende Fahrt.';
+    var lst = $('tripList'); lst.innerHTML = '';
+    all.slice(-10).reverse().forEach(function (t) {
+      var d = document.createElement('div');
+      d.textContent = dstr(t.s) + ' · ' + comma(t.km, 1) + ' km · ' + comma(t.l, 2) + ' l' + (t.km > 0.5 ? ' · ø ' + comma(t.l / t.km * 100, 1) : '');
+      lst.appendChild(d);
+    });
+  }
+  function csvText() {
+    var rows = ['Start;Ende;km;Liter;l/100km;Kosten EUR'];
+    allTrips().forEach(function (t) {
+      rows.push([dstr(t.s), dstr(t.e), comma(t.km, 2), comma(t.l, 2), t.km > 0.5 ? comma(t.l / t.km * 100, 1) : '', comma(t.l * st.price, 2)].join(';'));
+    });
+    return rows.join('\n');
+  }
+
   async function loop() {
     var ticks = 0, noData = 0;
     lastT = Date.now();
     while (running) {
       var v;
       try { v = await source.read(); }
-      catch (e) { log('Lesefehler: ' + (e && e.message ? e.message : e)); setStatus('Verbindung verloren', 'err'); await stop(true); return; }
+      catch (e) { log('Lesefehler: ' + (e && e.message ? e.message : e)); setStatus('Verbindung verloren', 'err'); await stop(true); scheduleAuto(5000); return; }
       if (!running) return;
       var now = Date.now(), dt = (now - lastT) / 1000; lastT = now;
       var speed = v.speed || 0;
@@ -545,14 +661,17 @@
       if (v.extra) for (var ek in v.extra) lastExtra[ek] = v.extra[ek];
       if (v.maf !== null) {
         var lph = v.maf * 3600 / (AFR * DENSITY) * st.factor;
-        st.fuel_l += lph * dt / 3600;
-        st.km += speed * dt / 3600;
+        var dL = lph * dt / 3600, dK = speed * dt / 3600;
+        st.fuel_l += dL;
+        st.km += dK;
+        if (st.tankL !== null && !isDemo()) st.tankL = Math.max(0, st.tankL - dL);
+        tripAdd(now, dK, dL);
         emaLph = emaLph === null ? lph : 0.3 * lph + 0.7 * emaLph;
         emaSpd = emaSpd === null ? speed : 0.3 * speed + 0.7 * emaSpd;
       }
       if (v.fuelPct !== null) { fuelHist.push(v.fuelPct); if (fuelHist.length > 15) fuelHist.shift(); }
       render(speed, v.rpm);
-      if (++ticks % 20 === 0) saveState();
+      if (++ticks % 20 === 0) { saveState(); renderHist(); }
     }
   }
 
@@ -593,9 +712,11 @@
   if (!hasSerial) $('btnConnect').disabled = true;
 
   async function doConnect(kind) {
+    if (connecting) return; connecting = true;
     $('btnConnect').disabled = true; $('btnUsb').disabled = true;
-    try { var src = await connectCar(kind); buildMenu(); await start(src); }
+    try { var src = await connectCar(kind); buildMenu(); connecting = false; await start(src); }
     catch (e) {
+      connecting = false;
       log('Fehler: ' + (e && e.message ? e.message : e));
       setStatus(e && e.name === 'NotFoundError' ? 'Kein Adapter gewählt' : 'Verbindung fehlgeschlagen', 'err');
       $('logBox').open = true;
@@ -608,17 +729,87 @@
   $('btnStop').addEventListener('click', function () { stop(); });
   $('btnReset').addEventListener('click', function () { st.fuel_l = 0; st.km = 0; st.sec = 0; saveState(); render(0); });
 
+
+  $('btnFull').addEventListener('click', function () {
+    st.tankL = st.tankMax; fuelHist = []; saveState(); render(0);
+    $('tankMsg').textContent = 'Tank auf voll gesetzt (' + st.tankMax.toFixed(1) + ' l).';
+  });
+  $('btnRefill').addEventListener('click', function () {
+    var v = readNum('inRefill');
+    if (v === null || v <= 0) { $('tankMsg').textContent = 'Bitte die getankten Liter eintragen.'; return; }
+    var cur = st.tankL !== null ? st.tankL : 0;
+    st.tankL = Math.min(st.tankMax, cur + v); fuelHist = []; saveState(); render(0);
+    $('inRefill').value = '';
+    $('tankMsg').textContent = 'Dazugerechnet: ' + v.toFixed(1) + ' l. Jetzt ' + st.tankL.toFixed(1) + ' l im Tank.' +(cur + v > st.tankMax ? ' (auf Tankgröße begrenzt)' : '');
+  });
+  $('inPrice').addEventListener('change', function () { var v = readNum('inPrice'); if (v && v > 0 && v < 10) { st.price = v; saveState(); renderHist(); } });
+  $('inPause').addEventListener('change', function () { var v = readNum('inPause'); if (v && v >= 1 && v <= 1440) { st.pauseMin = Math.round(v); saveState(); } });
+  $('inAuto').addEventListener('change', function () { st.auto = $('inAuto').checked; saveState(); if (st.auto) scheduleAuto(500); });
+  $('btnEndTrip').addEventListener('click', function () { endTrip(); renderHist(); });
+  function copyText(t) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t);
+    return new Promise(function (res, rej) {
+      var ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy') ? res() : rej(); } catch (e) { rej(e); } ta.remove();
+    });
+  }
+  function flash(btn, txt) { var o = btn.dataset.o || btn.textContent; btn.dataset.o = o; btn.textContent = txt; setTimeout(function () { btn.textContent = o; }, 2000); }
+  $('btnCsvCopy').addEventListener('click', function () {
+    var b = this; copyText(csvText()).then(function () { flash(b, 'Kopiert ✓'); }, function () { flash(b, 'Kopieren geht nicht'); });
+  });
+  $('btnCsvSave').addEventListener('click', function () {
+    try {
+      var blob = new Blob(['﻿' + csvText()], { type: 'text/csv' });
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = 'mazda-fahrten.csv'; document.body.appendChild(a); a.click(); a.remove();
+      flash(this, 'Gespeichert ✓');
+    } catch (e) { flash(this, 'Speichern geht nicht'); }
+  });
+  var delTimer = null;
+  $('btnHistDel').addEventListener('click', function () {
+    var b = this;
+    if (!delTimer) {
+      b.textContent = 'Wirklich löschen? Nochmal tippen'; delTimer = setTimeout(function () { delTimer = null; b.textContent = 'Verlauf löschen'; }, 4000);
+      return;
+    }
+    clearTimeout(delTimer); delTimer = null; b.textContent = 'Verlauf löschen';
+    st.trips = []; st.cur = null; saveState(); renderHist();
+  });
+
+  // Automatisch verbinden
+  var connecting = false, autoTries = 0, autoTimer = null;
+  function scheduleAuto(ms) {
+    clearTimeout(autoTimer);
+    if (!hasUsb || !st.auto) return;
+    autoTimer = setTimeout(autoConnect, ms);
+  }
+  async function autoConnect() {
+    if (!st.auto || running || connecting || !hasUsb) return;
+    var devs = [];
+    try { devs = (await navigator.usb.getDevices()).filter(function (d) { return d.vendorId === 0x0403; }); } catch (e) {}
+    if (!devs.length) return;
+    connecting = true; autoTries++;
+    log('Automatisch verbinden (Versuch ' + autoTries + ') …');
+    try { var src = await connectCar('usb', devs[0]); buildMenu(); autoTries = 0; connecting = false; await start(src); return; }
+    catch (e) { log('Auto-Verbindung: ' + (e && e.message ? e.message : e)); setStatus('Warte auf Auto …'); }
+    connecting = false;
+    if (autoTries < 40) scheduleAuto(15000);
+  }
+  if (hasUsb) navigator.usb.addEventListener('connect', function () { autoTries = 0; scheduleAuto(1000); });
+
   function readNum(id) { var v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) ? v : null; }
   $('inTankMax').addEventListener('change', function () { var v = readNum('inTankMax'); if (v && v > 5) { st.tankMax = v; saveState(); render(0); } });
   $('inFactor').addEventListener('change', function () { var v = readNum('inFactor'); if (v && v > 0.5 && v < 2) { st.factor = v; saveState(); } });
   $('btnTankNow').addEventListener('click', function () {
     var v = readNum('inTankNow');
-    if (v !== null && v >= 0) { manualL = v; manualAt = st.fuel_l; fuelHist = []; render(0); }
+    if (v !== null && v >= 0) { st.tankL = Math.min(v, st.tankMax + 5); fuelHist = []; saveState(); render(0); }
   });
 
   loadState();
   $('inTankMax').value = st.tankMax; $('inFactor').value = st.factor.toFixed(2);
-  render(0);
+  $('inPrice').value = st.price.toFixed(2); $('inPause').value = st.pauseMin; $('inAuto').checked = st.auto;
+  render(0); renderHist();
+  scheduleAuto(800);
   buildMenu(); applyShow();
   window.__mazda = { start: start, connectCar: connectCar };
 })();
